@@ -1,4 +1,9 @@
 <?php
+/**
+ * Payment Management Page - WITH STANDARDIZED SIDEBAR
+ * MonkeyGym Management System
+ */
+
 require_once '../config/config.php';
 require_once '../includes/Database.php';
 require_once '../includes/helpers.php';
@@ -12,149 +17,90 @@ if (!isLoggedIn() || !hasRole(['quan_tri', 'nhan_vien'])) {
 $db = new Database();
 $user = getUserInfo();
 
-// Xử lý xác nhận thanh toán tiền mặt
-if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['confirm_cash_payment'])) {
-    try {
-        $registrationId = $_POST['ma_dang_ky'];
-        
-        $db->beginTransaction();
-        
-        // Insert thanh toán
-        $sqlPayment = "INSERT INTO thanh_toan (ma_dang_ky, ma_hoi_vien, so_tien, phuong_thuc, trang_thai, ngay_thanh_toan, nguoi_xac_nhan) 
-                       VALUES (?, ?, ?, 'tien_mat', 'thanh_cong', NOW(), ?)";
-        $db->insert($sqlPayment, [
-            $registrationId,
-            $_POST['ma_hoi_vien'],
-            $_POST['so_tien'],
-            $user['id']
-        ]);
-        
-        // Update trạng thái gói tập
-        $sqlUpdate = "UPDATE dang_ky_goi SET trang_thai = 'dang_hoat_dong' WHERE ma_dang_ky = ?";
-        $db->update($sqlUpdate, [$registrationId]);
-        
-        $db->commit();
-        
-        logActivity($user['id'], 'Xác nhận thanh toán tiền mặt', 'Đăng ký #' . $registrationId);
-        setFlash('success', 'Xác nhận thanh toán thành công!');
-        
-    } catch (Exception $e) {
-        $db->rollback();
-        setFlash('danger', 'Lỗi: ' . $e->getMessage());
+// Handle payment processing
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
+    
+    // CSRF Protection
+    if (!validateCSRFToken($_POST['csrf_token'] ?? '')) {
+        setFlash('danger', 'Invalid CSRF token');
+        redirect('admin/thanh-toan.php');
     }
-    redirect('admin/thanh-toan.php');
+    
+    if ($_POST['action'] === 'process_payment') {
+        try {
+            $db->beginTransaction();
+            
+            $maDangKy = (int)$_POST['ma_dang_ky'];
+            $soTien = (float)$_POST['so_tien'];
+            $phuongThuc = sanitize($_POST['phuong_thuc']);
+            
+            // Insert payment record
+            $paymentId = $db->insert("
+                INSERT INTO thanh_toan 
+                (ma_dang_ky, so_tien, phuong_thuc, trang_thai, nguoi_thu, ngay_thanh_toan, ghi_chu)
+                VALUES (?, ?, ?, 'thanh_cong', ?, NOW(), ?)
+            ", [
+                $maDangKy,
+                $soTien,
+                $phuongThuc,
+                $user['id'],
+                sanitize($_POST['ghi_chu'] ?? '')
+            ]);
+            
+            // Update registration status
+            $db->update("
+                UPDATE dang_ky_goi 
+                SET trang_thai = 'dang_hoat_dong'
+                WHERE ma_dang_ky = ?
+            ", [$maDangKy]);
+            
+            $db->commit();
+            
+            logActivity($user['id'], 'PROCESS_PAYMENT', 
+                "Xử lý thanh toán: {$soTien}đ cho đăng ký ID: {$maDangKy}");
+            
+            setFlash('success', 'Thanh toán thành công!');
+            redirect('admin/thanh-toan.php');
+            
+        } catch (Exception $e) {
+            $db->rollback();
+            setFlash('danger', 'Lỗi: ' . $e->getMessage());
+            redirect('admin/thanh-toan.php');
+        }
+    }
 }
 
-// Xử lý duyệt chuyển khoản
-if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['approve_transfer'])) {
-    try {
-        $paymentId = $_POST['ma_thanh_toan'];
-        
-        $db->beginTransaction();
-        
-        // Update trạng thái thanh toán
-        $sqlUpdatePayment = "UPDATE thanh_toan 
-                            SET trang_thai = 'thanh_cong', 
-                                nguoi_xac_nhan = ?,
-                                ngay_xac_nhan = NOW()
-                            WHERE ma_thanh_toan = ?";
-        $db->update($sqlUpdatePayment, [$user['id'], $paymentId]);
-        
-        // Get registration ID
-        $payment = $db->selectOne("SELECT ma_dang_ky FROM thanh_toan WHERE ma_thanh_toan = ?", [$paymentId]);
-        
-        // Update trạng thái gói tập
-        $sqlUpdateReg = "UPDATE dang_ky_goi SET trang_thai = 'dang_hoat_dong' WHERE ma_dang_ky = ?";
-        $db->update($sqlUpdateReg, [$payment['ma_dang_ky']]);
-        
-        $db->commit();
-        
-        logActivity($user['id'], 'Duyệt thanh toán chuyển khoản', 'Payment #' . $paymentId);
-        setFlash('success', 'Duyệt thanh toán thành công!');
-        
-    } catch (Exception $e) {
-        $db->rollback();
-        setFlash('danger', 'Lỗi: ' . $e->getMessage());
-    }
-    redirect('admin/thanh-toan.php');
-}
-
-// Xử lý từ chối
-if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['reject_transfer'])) {
-    try {
-        $paymentId = $_POST['ma_thanh_toan'];
-        $reason = sanitize($_POST['reason'] ?? 'Không rõ lý do');
-        
-        $sql = "UPDATE thanh_toan 
-                SET trang_thai = 'that_bai', 
-                    ghi_chu = ?,
-                    nguoi_xac_nhan = ?,
-                    ngay_xac_nhan = NOW()
-                WHERE ma_thanh_toan = ?";
-        $db->update($sql, [$reason, $user['id'], $paymentId]);
-        
-        setFlash('warning', 'Đã từ chối thanh toán!');
-        
-    } catch (Exception $e) {
-        setFlash('danger', 'Lỗi: ' . $e->getMessage());
-    }
-    redirect('admin/thanh-toan.php');
-}
-
-// Lấy danh sách chờ thanh toán tiền mặt
-// Lấy danh sách chờ thanh toán tiền mặt
-$pendingCash = $db->select("
+// Get pending payments
+$pendingPayments = $db->select("
     SELECT 
         dk.*,
-        gt.ten_goi,
-        gt.gia,
-        hv.ma_hoi_vien,
         nd.ho_ten,
-        nd.email,
-        nd.so_dien_thoai
+        gt.ten_goi,
+        gt.gia
     FROM dang_ky_goi dk
-    INNER JOIN goi_tap gt ON dk.ma_goi = gt.ma_goi
     INNER JOIN hoi_vien hv ON dk.ma_hoi_vien = hv.ma_hoi_vien
     INNER JOIN nguoi_dung nd ON hv.ma_nguoi_dung = nd.ma_nguoi_dung
+    INNER JOIN goi_tap gt ON dk.ma_goi = gt.ma_goi
     WHERE dk.trang_thai = 'cho_thanh_toan'
-    AND NOT EXISTS (
-        SELECT 1 FROM thanh_toan tt 
-        WHERE tt.ma_dang_ky = dk.ma_dang_ky
-    )
-    ORDER BY dk.ngay_dang_ky DESC
+    ORDER BY dk.ngay_bat_dau DESC
 ");
 
-// Error handling
-if ($pendingCash === false || !is_array($pendingCash)) {
-    error_log("Error loading pending cash payments");
-    $pendingCash = [];
-}
-
-// Lấy danh sách chờ duyệt chuyển khoản
-$pendingTransfer = $db->select("
+// Get recent payments
+$recentPayments = $db->select("
     SELECT 
         tt.*,
-        dk.ma_dang_ky,
-        gt.ten_goi,
-        hv.ma_hoi_vien,
         nd.ho_ten,
-        nd.email,
-        nd.so_dien_thoai
+        gt.ten_goi,
+        nd2.ho_ten as nguoi_thu_ten
     FROM thanh_toan tt
     INNER JOIN dang_ky_goi dk ON tt.ma_dang_ky = dk.ma_dang_ky
-    INNER JOIN goi_tap gt ON dk.ma_goi = gt.ma_goi
     INNER JOIN hoi_vien hv ON dk.ma_hoi_vien = hv.ma_hoi_vien
     INNER JOIN nguoi_dung nd ON hv.ma_nguoi_dung = nd.ma_nguoi_dung
-    WHERE tt.phuong_thuc = 'chuyen_khoan'
-    AND tt.trang_thai = 'cho_xac_nhan'
+    INNER JOIN goi_tap gt ON dk.ma_goi = gt.ma_goi
+    LEFT JOIN nguoi_dung nd2 ON tt.nguoi_thu = nd2.ma_nguoi_dung
     ORDER BY tt.ngay_thanh_toan DESC
+    LIMIT 20
 ");
-
-// Error handling
-if ($pendingTransfer === false || !is_array($pendingTransfer)) {
-    error_log("Error loading pending transfer payments");
-    $pendingTransfer = [];
-}
 
 $flash = getFlash();
 ?>
@@ -163,248 +109,208 @@ $flash = getFlash();
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Quản lý Thanh toán - Monkey Gym</title>
+    <title>Thanh toán - Monkey Gym</title>
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <style>
-        body { background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); min-height: 100vh; }
-        .content-card { background: white; border-radius: 15px; padding: 30px; box-shadow: 0 10px 30px rgba(0,0,0,0.2); margin-bottom: 20px; }
-        .payment-item { background: #f8f9fa; border-left: 4px solid #ffc107; padding: 20px; border-radius: 8px; margin-bottom: 15px; }
-        .transfer-item { border-left-color: #17a2b8; }
-        .proof-img { max-width: 300px; border: 2px solid #dee2e6; border-radius: 8px; cursor: pointer; }
-        .proof-img:hover { border-color: #ffc107; }
-        .tab-custom { border-bottom: 3px solid #ffc107; }
-        .tab-custom .nav-link { color: #6c757d; border: none; border-bottom: 3px solid transparent; }
-        .tab-custom .nav-link.active { color: #ffc107; border-bottom-color: #ffc107; font-weight: bold; }
+        body { background: #f5f7fa; }
     </style>
 </head>
 <body>
-    <nav class="navbar navbar-expand-lg navbar-dark bg-dark">
-        <div class="container-fluid">
-            <a class="navbar-brand" href="bang-dieu-khien.php">
-                <i class="fas fa-dumbbell me-2"></i> MONKEY GYM - Admin Panel
-            </a>
-            <ul class="navbar-nav ms-auto">
-                <li class="nav-item">
-                    <a class="nav-link" href="bang-dieu-khien.php">Dashboard</a>
-                </li>
-                <li class="nav-item">
-                    <a class="nav-link" href="hoi-vien.php">Hội viên</a>
-                </li>
-            </ul>
-        </div>
-    </nav>
-
-    <div class="container mt-4">
+    <?php include __DIR__ . '/../includes/admin-sidebar.php'; ?>
+    
+    <div class="main-content">
+        <h2 class="mb-4 fw-bold">
+            <i class="fas fa-money-bill-wave me-2 text-success"></i> Quản lý Thanh toán
+        </h2>
+        
         <?php if ($flash): ?>
-        <div class="alert alert-<?php echo $flash['type']; ?> alert-dismissible fade show">
-            <?php echo $flash['message']; ?>
+        <div class="alert alert-<?= htmlspecialchars($flash['type']) ?> alert-dismissible fade show">
+            <?= $flash['message'] ?>
             <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
         </div>
         <?php endif; ?>
-
-        <div class="content-card">
-            <h2 class="mb-4"><i class="fas fa-money-bill-wave me-2"></i> Quản lý Thanh toán</h2>
-
-            <ul class="nav nav-tabs tab-custom mb-4">
-                <li class="nav-item">
-                    <a class="nav-link active" data-bs-toggle="tab" href="#cash">
-                        <i class="fas fa-money-bill me-2"></i> Tiền mặt (<?php echo count($pendingCash); ?>)
-                    </a>
-                </li>
-                <li class="nav-item">
-                    <a class="nav-link" data-bs-toggle="tab" href="#transfer">
-                        <i class="fas fa-exchange-alt me-2"></i> Chuyển khoản (<?php echo count($pendingTransfer); ?>)
-                    </a>
-                </li>
-            </ul>
-
-            <div class="tab-content">
-                <!-- Tab Tiền mặt -->
-                <div class="tab-pane fade show active" id="cash">
-                    <h5 class="mb-3">Chờ thanh toán tiền mặt</h5>
-                    
-                    <?php if (empty($pendingCash)): ?>
-                    <div class="text-center py-5">
-                        <i class="fas fa-check-circle fa-4x text-success mb-3"></i>
-                        <p class="text-muted">Không có giao dịch chờ xác nhận</p>
-                    </div>
-                    <?php else: ?>
-                    <?php foreach ($pendingCash as $item): ?>
-                    <div class="payment-item">
-                        <div class="row align-items-center">
-                            <div class="col-md-6">
-                                <h6 class="mb-2">
-                                    <i class="fas fa-user me-2"></i>
-                                    <?php echo htmlspecialchars($item['ho_ten']); ?>
-                                </h6>
-                                <p class="mb-1 small text-muted">
-                                    <i class="fas fa-phone me-2"></i><?php echo $item['so_dien_thoai']; ?>
-                                    <i class="fas fa-envelope ms-3 me-2"></i><?php echo $item['email']; ?>
-                                </p>
-                                <p class="mb-0">
-                                    <span class="badge bg-warning text-dark"><?php echo htmlspecialchars($item['ten_goi']); ?></span>
-                                    <span class="text-muted ms-2">Đăng ký: <?php echo date('d/m/Y', strtotime($item['ngay_dang_ky'])); ?></span>
-                                </p>
-                            </div>
-                            <div class="col-md-3 text-center">
-                                <h4 class="text-success mb-0"><?php echo number_format($item['gia']); ?>đ</h4>
-                            </div>
-                            <div class="col-md-3 text-end">
-                                <button class="btn btn-success" data-bs-toggle="modal" 
-                                        data-bs-target="#confirmCash<?php echo $item['ma_dang_ky']; ?>">
-                                    <i class="fas fa-check me-2"></i> Xác nhận
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- Modal xác nhận -->
-                    <div class="modal fade" id="confirmCash<?php echo $item['ma_dang_ky']; ?>" tabindex="-1">
-                        <div class="modal-dialog">
-                            <div class="modal-content">
-                                <div class="modal-header bg-success text-white">
-                                    <h5 class="modal-title">Xác nhận thanh toán tiền mặt</h5>
-                                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
-                                </div>
-                                <form method="POST">
-                                    <div class="modal-body">
-                                        <p><strong>Hội viên:</strong> <?php echo htmlspecialchars($item['ho_ten']); ?></p>
-                                        <p><strong>Gói tập:</strong> <?php echo htmlspecialchars($item['ten_goi']); ?></p>
-                                        <p><strong>Số tiền:</strong> <span class="text-success"><?php echo number_format($item['gia']); ?>đ</span></p>
-                                        <hr>
-                                        <p class="text-danger mb-0">
-                                            <i class="fas fa-exclamation-triangle me-2"></i>
-                                            Xác nhận đã nhận tiền mặt từ hội viên?
-                                        </p>
-                                        <input type="hidden" name="ma_dang_ky" value="<?php echo $item['ma_dang_ky']; ?>">
-                                        <input type="hidden" name="ma_hoi_vien" value="<?php echo $item['ma_hoi_vien']; ?>">
-                                        <input type="hidden" name="so_tien" value="<?php echo $item['gia']; ?>">
-                                    </div>
-                                    <div class="modal-footer">
-                                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Hủy</button>
-                                        <button type="submit" name="confirm_cash_payment" class="btn btn-success">
-                                            <i class="fas fa-check me-2"></i> Xác nhận đã nhận tiền
-                                        </button>
-                                    </div>
-                                </form>
-                            </div>
-                        </div>
-                    </div>
-                    <?php endforeach; ?>
-                    <?php endif; ?>
+        
+        <!-- Pending Payments -->
+        <div class="card mb-4">
+            <div class="card-header bg-warning-subtle">
+                <h5 class="mb-0 fw-bold text-warning">
+                    <i class="fas fa-clock me-2"></i> Chờ thanh toán
+                    <span class="badge bg-warning"><?= count($pendingPayments) ?></span>
+                </h5>
+            </div>
+            <div class="card-body p-0">
+                <?php if (empty($pendingPayments)): ?>
+                <div class="text-center py-5">
+                    <i class="fas fa-check-circle fa-3x text-success mb-3"></i>
+                    <p class="text-muted">Không có khoản thanh toán nào đang chờ</p>
                 </div>
-
-                <!-- Tab Chuyển khoản -->
-                <div class="tab-pane fade" id="transfer">
-                    <h5 class="mb-3">Chờ duyệt chuyển khoản</h5>
-                    
-                    <?php if (empty($pendingTransfer)): ?>
-                    <div class="text-center py-5">
-                        <i class="fas fa-check-circle fa-4x text-success mb-3"></i>
-                        <p class="text-muted">Không có giao dịch chờ duyệt</p>
-                    </div>
-                    <?php else: ?>
-                    <?php foreach ($pendingTransfer as $transfer): ?>
-                    <div class="payment-item transfer-item">
-                        <div class="row">
-                            <div class="col-md-5">
-                                <h6 class="mb-2">
-                                    <i class="fas fa-user me-2"></i>
-                                    <?php echo htmlspecialchars($transfer['ho_ten']); ?>
-                                </h6>
-                                <p class="mb-1 small">
-                                    <i class="fas fa-phone me-2"></i><?php echo $transfer['so_dien_thoai']; ?>
-                                </p>
-                                <p class="mb-2">
-                                    <span class="badge bg-info"><?php echo htmlspecialchars($transfer['ten_goi']); ?></span>
-                                </p>
-                                <p class="mb-0">
-                                    <strong>Số tiền:</strong> <span class="text-success"><?php echo number_format($transfer['so_tien']); ?>đ</span><br>
-                                    <strong>Nội dung:</strong> <?php echo htmlspecialchars($transfer['noi_dung_ck'] ?? 'N/A'); ?><br>
-                                    <strong>Ngày:</strong> <?php echo date('d/m/Y H:i', strtotime($transfer['ngay_thanh_toan'])); ?>
-                                </p>
-                            </div>
-                            <div class="col-md-4">
-                                <?php if (!empty($transfer['anh_xac_nhan'])): ?>
-                                <img src="../<?php echo htmlspecialchars($transfer['anh_xac_nhan']); ?>" 
-                                     class="proof-img img-fluid" 
-                                     onclick="window.open(this.src, '_blank')"
-                                     alt="Ảnh xác nhận">
-                                <small class="d-block text-muted mt-1">Click để phóng to</small>
-                                <?php else: ?>
-                                <div class="alert alert-warning mb-0">
-                                    <i class="fas fa-exclamation-triangle me-2"></i>
-                                    Chưa có ảnh xác nhận
-                                </div>
-                                <?php endif; ?>
-                            </div>
-                            <div class="col-md-3 text-end">
-                                <button class="btn btn-success mb-2 w-100" data-bs-toggle="modal" 
-                                        data-bs-target="#approve<?php echo $transfer['ma_thanh_toan']; ?>">
-                                    <i class="fas fa-check me-2"></i> Duyệt
-                                </button>
-                                <button class="btn btn-danger w-100" data-bs-toggle="modal" 
-                                        data-bs-target="#reject<?php echo $transfer['ma_thanh_toan']; ?>">
-                                    <i class="fas fa-times me-2"></i> Từ chối
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- Modal duyệt -->
-                    <div class="modal fade" id="approve<?php echo $transfer['ma_thanh_toan']; ?>" tabindex="-1">
-                        <div class="modal-dialog">
-                            <div class="modal-content">
-                                <div class="modal-header bg-success text-white">
-                                    <h5 class="modal-title">Duyệt thanh toán</h5>
-                                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
-                                </div>
-                                <form method="POST">
-                                    <div class="modal-body">
-                                        <p>Xác nhận đã kiểm tra và duyệt giao dịch này?</p>
-                                        <input type="hidden" name="ma_thanh_toan" value="<?php echo $transfer['ma_thanh_toan']; ?>">
+                <?php else: ?>
+                <div class="table-responsive">
+                    <table class="table table-hover mb-0">
+                        <thead class="bg-light">
+                            <tr>
+                                <th>Hội viên</th>
+                                <th>Gói tập</th>
+                                <th>Số tiền</th>
+                                <th>Ngày bắt đầu</th>
+                                <th>Thao tác</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <?php foreach ($pendingPayments as $payment): ?>
+                            <tr>
+                                <td>
+                                    <div class="d-flex align-items-center">
+                                        <img src="https://ui-avatars.com/api/?name=<?= urlencode($payment['ho_ten']) ?>&size=32" 
+                                             class="rounded-circle me-2">
+                                        <strong><?= htmlspecialchars($payment['ho_ten']) ?></strong>
                                     </div>
-                                    <div class="modal-footer">
-                                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Hủy</button>
-                                        <button type="submit" name="approve_transfer" class="btn btn-success">Duyệt</button>
-                                    </div>
-                                </form>
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- Modal từ chối -->
-                    <div class="modal fade" id="reject<?php echo $transfer['ma_thanh_toan']; ?>" tabindex="-1">
-                        <div class="modal-dialog">
-                            <div class="modal-content">
-                                <div class="modal-header bg-danger text-white">
-                                    <h5 class="modal-title">Từ chối thanh toán</h5>
-                                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
-                                </div>
-                                <form method="POST">
-                                    <div class="modal-body">
-                                        <div class="mb-3">
-                                            <label class="form-label">Lý do từ chối</label>
-                                            <textarea name="reason" class="form-control" rows="3" required></textarea>
-                                        </div>
-                                        <input type="hidden" name="ma_thanh_toan" value="<?php echo $transfer['ma_thanh_toan']; ?>">
-                                    </div>
-                                    <div class="modal-footer">
-                                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Hủy</button>
-                                        <button type="submit" name="reject_transfer" class="btn btn-danger">Từ chối</button>
-                                    </div>
-                                </form>
-                            </div>
-                        </div>
-                    </div>
-                    <?php endforeach; ?>
-                    <?php endif; ?>
+                                </td>
+                                <td><?= htmlspecialchars($payment['ten_goi']) ?></td>
+                                <td>
+                                    <span class="fw-bold text-success">
+                                        <?= formatCurrency($payment['gia_thanh_toan']) ?>
+                                    </span>
+                                </td>
+                                <td><?= formatDate($payment['ngay_bat_dau']) ?></td>
+                                <td>
+                                    <button class="btn btn-sm btn-success" 
+                                            onclick="processPayment(<?= $payment['ma_dang_ky'] ?>, <?= $payment['gia_thanh_toan'] ?>, '<?= htmlspecialchars($payment['ho_ten'], ENT_QUOTES) ?>')">
+                                        <i class="fas fa-check me-1"></i> Thanh toán
+                                    </button>
+                                </td>
+                            </tr>
+                            <?php endforeach; ?>
+                        </tbody>
+                    </table>
                 </div>
+                <?php endif; ?>
+            </div>
+        </div>
+        
+        <!-- Recent Payments -->
+        <div class="card">
+            <div class="card-header bg-white">
+                <h5 class="mb-0 fw-bold">
+                    <i class="fas fa-history me-2"></i> Lịch sử thanh toán
+                </h5>
+            </div>
+            <div class="card-body p-0">
+                <?php if (empty($recentPayments)): ?>
+                <div class="text-center py-5">
+                    <i class="fas fa-inbox fa-3x text-muted mb-3"></i>
+                    <p class="text-muted">Chưa có giao dịch nào</p>
+                </div>
+                <?php else: ?>
+                <div class="table-responsive">
+                    <table class="table table-hover mb-0">
+                        <thead class="bg-light">
+                            <tr>
+                                <th>Ngày thanh toán</th>
+                                <th>Hội viên</th>
+                                <th>Gói tập</th>
+                                <th>Số tiền</th>
+                                <th>Phương thức</th>
+                                <th>Người thu</th>
+                                <th>Trạng thái</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <?php foreach ($recentPayments as $payment): ?>
+                            <tr>
+                                <td><?= formatDateTime($payment['ngay_thanh_toan']) ?></td>
+                                <td><?= htmlspecialchars($payment['ho_ten']) ?></td>
+                                <td><?= htmlspecialchars($payment['ten_goi']) ?></td>
+                                <td>
+                                    <strong class="text-success">
+                                        <?= formatCurrency($payment['so_tien']) ?>
+                                    </strong>
+                                </td>
+                                <td>
+                                    <?php
+                                    $methodIcons = [
+                                        'tien_mat' => 'fa-money-bill',
+                                        'chuyen_khoan' => 'fa-exchange-alt',
+                                        'the' => 'fa-credit-card'
+                                    ];
+                                    $icon = $methodIcons[$payment['phuong_thuc']] ?? 'fa-money-bill';
+                                    ?>
+                                    <i class="fas <?= $icon ?> me-1"></i>
+                                    <?= ucfirst(str_replace('_', ' ', $payment['phuong_thuc'])) ?>
+                                </td>
+                                <td><?= htmlspecialchars($payment['nguoi_thu_ten'] ?? 'N/A') ?></td>
+                                <td>
+                                    <span class="badge bg-<?= $payment['trang_thai'] == 'thanh_cong' ? 'success' : 'warning' ?>">
+                                        <?= $payment['trang_thai'] == 'thanh_cong' ? 'Thành công' : 'Chờ xử lý' ?>
+                                    </span>
+                                </td>
+                            </tr>
+                            <?php endforeach; ?>
+                        </tbody>
+                    </table>
+                </div>
+                <?php endif; ?>
             </div>
         </div>
     </div>
-
+    
+    <!-- Payment Modal -->
+    <div class="modal fade" id="paymentModal" tabindex="-1">
+        <div class="modal-dialog">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title">Xác nhận thanh toán</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                </div>
+                <form method="POST">
+                    <?= csrfField() ?>
+                    <input type="hidden" name="action" value="process_payment">
+                    <input type="hidden" name="ma_dang_ky" id="payment_ma_dang_ky">
+                    <input type="hidden" name="so_tien" id="payment_so_tien">
+                    
+                    <div class="modal-body">
+                        <div class="alert alert-info">
+                            <strong>Hội viên:</strong> <span id="payment_ho_ten"></span><br>
+                            <strong>Số tiền:</strong> <span id="payment_amount_display"></span>
+                        </div>
+                        
+                        <div class="mb-3">
+                            <label class="form-label fw-bold">Phương thức thanh toán</label>
+                            <select name="phuong_thuc" class="form-select" required>
+                                <option value="tien_mat">Tiền mặt</option>
+                                <option value="chuyen_khoan">Chuyển khoản</option>
+                                <option value="the">Thẻ</option>
+                            </select>
+                        </div>
+                        
+                        <div class="mb-3">
+                            <label class="form-label fw-bold">Ghi chú</label>
+                            <textarea name="ghi_chu" class="form-control" rows="3"></textarea>
+                        </div>
+                    </div>
+                    
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Hủy</button>
+                        <button type="submit" class="btn btn-success">
+                            <i class="fas fa-check me-2"></i> Xác nhận thanh toán
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+    
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+    <script>
+        function processPayment(maDangKy, soTien, hoTen) {
+            document.getElementById('payment_ma_dang_ky').value = maDangKy;
+            document.getElementById('payment_so_tien').value = soTien;
+            document.getElementById('payment_ho_ten').textContent = hoTen;
+            document.getElementById('payment_amount_display').textContent = soTien.toLocaleString('vi-VN') + 'đ';
+            
+            new bootstrap.Modal(document.getElementById('paymentModal')).show();
+        }
+    </script>
 </body>
 </html>

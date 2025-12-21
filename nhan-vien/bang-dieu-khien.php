@@ -5,6 +5,7 @@ require_once '../includes/helpers.php';
 
 startSession();
 
+// Chỉ cho phép nhân viên truy cập
 if (!isLoggedIn() || !hasRole(['nhan_vien'])) {
     redirect('public/login.php');
 }
@@ -12,274 +13,214 @@ if (!isLoggedIn() || !hasRole(['nhan_vien'])) {
 $db = new Database();
 $user = getUserInfo();
 
-// Thống kê cho nhân viên
+// Thống kê đơn giản cho ca làm việc
 $stats = [
-    'total_members' => 0,
-    'checkins_today' => 0,
-    'registrations_today' => 0,
-    'current_time' => date('H:i')
+    'members_active' => 0, // Khách đang tập
+    'checkin_today' => 0,  // Tổng lượt check-in hôm nay
+    'my_sales' => 0        // Doanh số cá nhân hôm nay (đếm số giao dịch)
 ];
 
 try {
-    // Tổng hội viên
-    $result = $db->selectOne("SELECT COUNT(*) as total FROM hoi_vien");
-    $stats['total_members'] = $result['total'] ?? 0;
-    
-   // Điểm danh hôm nay
-$result = $db->selectOne("
-    SELECT COUNT(*) as total 
-    FROM diem_danh 
-    WHERE ngay = CURDATE()
-");
-$stats['checkins_today'] = $result['total'] ?? 0;
+    // 1. Đếm số khách đang tập (Check-in nhưng chưa có giờ ra - giả định hoặc logic check-in gần đây)
+    // Ở đây lấy số check-in trong 2 giờ qua để ước lượng khách đang có mặt
+    $result = $db->selectOne("SELECT COUNT(*) as t FROM diem_danh WHERE ngay = CURDATE() AND gio_diem_danh >= DATE_SUB(NOW(), INTERVAL 2 HOUR)");
+    $stats['members_active'] = $result['t'] ?? 0;
 
-    
-    // Đăng ký hôm nay
-    $result = $db->selectOne("SELECT COUNT(*) as total FROM hoi_vien hv 
-        INNER JOIN nguoi_dung nd ON hv.ma_nguoi_dung = nd.ma_nguoi_dung 
-        WHERE DATE(nd.ngay_tao) = CURDATE()");
-    $stats['registrations_today'] = $result['total'] ?? 0;
-    
-} catch (Exception $e) {
-    // Giữ giá trị mặc định
-}
+    // 2. Tổng lượt check-in hôm nay
+    $result = $db->selectOne("SELECT COUNT(*) as t FROM diem_danh WHERE ngay = CURDATE()");
+    $stats['checkin_today'] = $result['t'] ?? 0;
 
-$flash = getFlash();
+    // 3. Giao dịch do nhân viên này thực hiện hôm nay
+    $result = $db->selectOne("
+        SELECT COUNT(*) as t 
+        FROM thanh_toan 
+        WHERE nguoi_thu = ? AND DATE(ngay_thanh_toan) = CURDATE()", 
+        [$user['id']]
+    );
+    $stats['my_sales'] = $result['t'] ?? 0;
+
+} catch (Exception $e) { }
 ?>
 <!DOCTYPE html>
 <html lang="vi">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Nhân viên - Monkey Gym</title>
+    <title>Lễ Tân - Monkey Gym</title>
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <style>
-        body { 
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); 
-            min-height: 100vh; 
-            padding: 30px 0;
-        }
-        .dashboard-container { 
-            background: white; 
-            border-radius: 20px; 
-            padding: 40px; 
-            max-width: 1400px; 
-            margin: 0 auto; 
-            box-shadow: 0 10px 40px rgba(0,0,0,0.2); 
-        }
-        .header-section {
-            background: linear-gradient(135deg, #ffc107 0%, #ff9800 100%);
-            padding: 30px;
-            border-radius: 15px;
-            margin: -40px -40px 30px -40px;
-            color: #2d3748;
-        }
-        .stat-box {
-            background: linear-gradient(135deg, #ffc107 0%, #ff9800 100%);
-            color: #2d3748;
-            padding: 25px;
-            border-radius: 15px;
-            text-align: center;
-            box-shadow: 0 5px 15px rgba(255,193,7,0.3);
-            transition: all 0.3s;
-            height: 100%;
-        }
-        .stat-box:hover {
-            transform: translateY(-5px);
-            box-shadow: 0 8px 25px rgba(255,193,7,0.4);
-        }
-        .stat-box h2 {
-            font-size: 2.5rem;
-            font-weight: bold;
-            margin: 10px 0;
-        }
-        .stat-box i {
-            font-size: 2rem;
-            opacity: 0.7;
-        }
-        .menu-card {
+        body { background-color: #f4f6f9; font-family: 'Segoe UI', sans-serif; }
+        
+        /* Header đơn giản */
+        .top-bar {
             background: white;
-            border: 2px solid #e9ecef;
+            padding: 15px 0;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.05);
+            margin-bottom: 30px;
+        }
+        
+        /* Card chức năng lớn */
+        .task-card {
+            background: white;
             border-radius: 15px;
             padding: 30px;
             text-align: center;
-            transition: all 0.3s;
-            cursor: pointer;
             height: 100%;
+            transition: all 0.2s;
+            border: 1px solid #eee;
             text-decoration: none;
-            display: block;
-            color: inherit;
+            color: #333;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
         }
-        .menu-card:hover {
-            border-color: #ffc107;
+        .task-card:hover {
             transform: translateY(-5px);
-            box-shadow: 0 8px 20px rgba(255,193,7,0.2);
-            text-decoration: none;
-        }
-        .menu-card i {
-            font-size: 3rem;
-            color: #ffc107;
-            margin-bottom: 15px;
-        }
-        .menu-card h5 {
-            margin-bottom: 10px;
+            box-shadow: 0 10px 20px rgba(0,0,0,0.1);
+            border-color: #ffc107;
             color: #2d3748;
         }
-        .menu-card p {
-            color: #6c757d;
-            font-size: 0.9rem;
-            margin: 0;
+        .task-icon {
+            width: 80px;
+            height: 80px;
+            border-radius: 50%;
+            background: #fff9e6; /* Vàng nhạt */
+            color: #ffc107;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 2.5rem;
+            margin-bottom: 20px;
         }
+        .task-title {
+            font-weight: 700;
+            font-size: 1.2rem;
+            margin-bottom: 5px;
+        }
+        .task-desc {
+            font-size: 0.9rem;
+            color: #6c757d;
+        }
+
+        /* Card thống kê nhỏ */
+        .stat-card {
+            background: #2d3748;
+            color: white;
+            border-radius: 12px;
+            padding: 20px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }
+        .stat-number { font-size: 1.8rem; font-weight: bold; color: #ffc107; }
+        .stat-label { opacity: 0.8; font-size: 0.9rem; }
     </style>
 </head>
 <body>
-    <!-- Navbar -->
-    <nav class="navbar navbar-expand-lg navbar-dark bg-dark mb-4">
-        <div class="container-fluid">
-            <a class="navbar-brand" href="#">
-                <i class="fas fa-dumbbell me-2"></i> MONKEY GYM - Nhân viên
-            </a>
-            <ul class="navbar-nav ms-auto">
-                <li class="nav-item dropdown">
-                    <a class="nav-link dropdown-toggle" href="#" data-bs-toggle="dropdown">
-                        <i class="fas fa-user-circle me-2"></i> <?php echo htmlspecialchars($user['ho_ten']); ?>
-                    </a>
-                    <ul class="dropdown-menu dropdown-menu-end">
-                        <li>
-                            <a class="dropdown-item" href="#" onclick="confirmLogout(event)">
-                                <i class="fas fa-sign-out-alt me-2"></i> Đăng xuất
-                            </a>
-                        </li>
-                    </ul>
-                </li>
-            </ul>
-        </div>
-    </nav>
     
-    <!-- Main Content -->
+    <div class="top-bar">
+        <div class="container d-flex justify-content-between align-items-center">
+            <div class="d-flex align-items-center">
+                <img src="https://ui-avatars.com/api/?name=<?= urlencode($user['ho_ten']) ?>&background=ffc107&color=2d3748" 
+                     class="rounded-circle me-3" width="50">
+                <div>
+                    <div class="fw-bold fs-5"><?= htmlspecialchars($user['ho_ten']) ?></div>
+                    <small class="text-muted">Nhân viên Lễ tân</small>
+                </div>
+            </div>
+            <div>
+                <a href="../public/logout.php" onclick="return confirm('Đăng xuất?')" class="btn btn-outline-danger btn-sm rounded-pill px-3">
+                    <i class="fas fa-power-off me-1"></i> Thoát
+                </a>
+            </div>
+        </div>
+    </div>
+
     <div class="container">
-        <div class="dashboard-container">
-            <?php if ($flash): ?>
-            <div class="alert alert-<?php echo $flash['type']; ?> alert-dismissible fade show">
-                <?php echo $flash['message']; ?>
-                <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
-            </div>
-            <?php endif; ?>
-            
-            <!-- Header -->
-            <div class="header-section">
-                <div class="d-flex justify-content-between align-items-center">
+        <div class="row g-3 mb-5">
+            <div class="col-md-4">
+                <div class="stat-card">
                     <div>
-                        <h2 class="mb-2">
-                            <i class="fas fa-user-tie me-2"></i>
-                            Xin chào, <?php echo htmlspecialchars($user['ho_ten']); ?>!
-                        </h2>
-                        <p class="mb-0">Bảng điều khiển nhân viên lễ tân</p>
+                        <div class="stat-number"><?= $stats['checkin_today'] ?></div>
+                        <div class="stat-label">Lượt check-in hôm nay</div>
                     </div>
-                    <div class="text-end">
-                        <div style="font-size: 2rem; font-weight: bold;">
-                            <?php echo $stats['current_time']; ?>
-                        </div>
-                        <small><?php echo date('d/m/Y'); ?></small>
-                    </div>
+                    <i class="fas fa-qrcode fa-2x opacity-25"></i>
                 </div>
             </div>
-            
-            <!-- Stats -->
-            <div class="row mb-4">
-                <div class="col-md-4 mb-3">
-                    <div class="stat-box">
-                        <i class="fas fa-users"></i>
-                        <h2><?php echo number_format($stats['total_members']); ?></h2>
-                        <p class="mb-0">Tổng hội viên</p>
+            <div class="col-md-4">
+                <div class="stat-card">
+                    <div>
+                        <div class="stat-number"><?= $stats['members_active'] ?></div>
+                        <div class="stat-label">Khách đang tập (ước tính)</div>
                     </div>
-                </div>
-                <div class="col-md-4 mb-3">
-                    <div class="stat-box">
-                        <i class="fas fa-qrcode"></i>
-                        <h2><?php echo number_format($stats['checkins_today']); ?></h2>
-                        <p class="mb-0">Điểm danh hôm nay</p>
-                    </div>
-                </div>
-                <div class="col-md-4 mb-3">
-                    <div class="stat-box">
-                        <i class="fas fa-user-plus"></i>
-                        <h2><?php echo number_format($stats['registrations_today']); ?></h2>
-                        <p class="mb-0">Đăng ký hôm nay</p>
-                    </div>
+                    <i class="fas fa-users fa-2x opacity-25"></i>
                 </div>
             </div>
-            
-            <!-- Menu Grid -->
-            <h4 class="mb-3">Chức năng chính</h4>
-            <div class="row">
-                <div class="col-md-4 mb-4">
-                    <a href="../admin/hoi-vien.php" class="menu-card">
-                        <i class="fas fa-users"></i>
-                        <h5>Quản lý Hội viên</h5>
-                        <p>Xem danh sách, tìm kiếm, cập nhật thông tin hội viên</p>
-                    </a>
-                </div>
-                
-                <div class="col-md-4 mb-4">
-                    <a href="../admin/them-hoi-vien.php" class="menu-card">
-                        <i class="fas fa-user-plus"></i>
-                        <h5>Đăng ký Hội viên</h5>
-                        <p>Đăng ký hội viên mới, tạo tài khoản và gói tập</p>
-                    </a>
-                </div>
-                
-                <div class="col-md-4 mb-4">
-                    <a href="../admin/goi-tap.php" class="menu-card">
-                        <i class="fas fa-box"></i>
-                        <h5>Gói tập</h5>
-                        <p>Xem các gói tập, giá cả và thời hạn</p>
-                    </a>
-                </div>
-                
-                <div class="col-md-4 mb-4">
-                    <a href="../admin/diem-danh.php" class="menu-card">
-                        <i class="fas fa-qrcode"></i>
-                        <h5>Điểm danh</h5>
-                        <p>Quét QR code cho hội viên check-in</p>
-                    </a>
-                </div>
-                
-                <div class="col-md-4 mb-4">
-                    <a href="#" class="menu-card">
-                        <i class="fas fa-money-bill-wave"></i>
-                        <h5>Thu tiền</h5>
-                        <p>Xử lý thanh toán, gia hạn gói tập</p>
-                    </a>
-                </div>
-                
-                <div class="col-md-4 mb-4">
-                    <a href="../admin/bao-cao.php" class="menu-card">
-                        <i class="fas fa-chart-line"></i>
-                        <h5>Báo cáo</h5>
-                        <p>Xem thống kê và báo cáo hoạt động</p>
-                    </a>
+            <div class="col-md-4">
+                <div class="stat-card">
+                    <div>
+                        <div class="stat-number"><?= $stats['my_sales'] ?></div>
+                        <div class="stat-label">Giao dịch của bạn</div>
+                    </div>
+                    <i class="fas fa-receipt fa-2x opacity-25"></i>
                 </div>
             </div>
-            
-            <!-- Quick Info -->
-            <div class="alert alert-info mt-4">
-                <i class="fas fa-info-circle me-2"></i>
-                <strong>Lưu ý:</strong> Nhân viên lễ tân có quyền quản lý hội viên, điểm danh và thu tiền. 
-                Các chức năng quản trị hệ thống chỉ dành cho Admin.
+        </div>
+
+        <h5 class="fw-bold text-muted mb-4 text-uppercase small">Nghiệp vụ thường dùng</h5>
+
+        <div class="row g-4">
+            <div class="col-md-4">
+                <a href="../admin/diem-danh.php" class="task-card">
+                    <div class="task-icon"><i class="fas fa-qrcode"></i></div>
+                    <div class="task-title">Quét Check-in</div>
+                    <div class="task-desc">Quét mã QR để hội viên vào phòng tập</div>
+                </a>
+            </div>
+
+            <div class="col-md-4">
+                <a href="../admin/them-hoi-vien.php" class="task-card">
+                    <div class="task-icon"><i class="fas fa-user-plus"></i></div>
+                    <div class="task-title">Đăng Ký Mới</div>
+                    <div class="task-desc">Tạo tài khoản & Đăng ký gói tập mới</div>
+                </a>
+            </div>
+
+            <div class="col-md-4">
+                <a href="../admin/thanh-toan.php" class="task-card">
+                    <div class="task-icon"><i class="fas fa-cash-register"></i></div>
+                    <div class="task-title">Thu Tiền & Gia Hạn</div>
+                    <div class="task-desc">Xử lý thanh toán, gia hạn thẻ</div>
+                </a>
+            </div>
+
+            <div class="col-md-4">
+                <a href="../admin/hoi-vien.php" class="task-card">
+                    <div class="task-icon" style="background: #e3f2fd; color: #0d6efd;"><i class="fas fa-search"></i></div>
+                    <div class="task-title">Tra Cứu Hội Viên</div>
+                    <div class="task-desc">Tìm kiếm thông tin, lịch sử tập luyện</div>
+                </a>
+            </div>
+
+            <div class="col-md-4">
+                <a href="../admin/goi-tap.php" class="task-card">
+                    <div class="task-icon" style="background: #e3f2fd; color: #0d6efd;"><i class="fas fa-tags"></i></div>
+                    <div class="task-title">Bảng Giá Gói Tập</div>
+                    <div class="task-desc">Xem danh sách gói tập để tư vấn</div>
+                </a>
+            </div>
+
+            <div class="col-md-4">
+                <a href="../admin/huan-luyen-vien.php" class="task-card">
+                    <div class="task-icon" style="background: #e3f2fd; color: #0d6efd;"><i class="fas fa-dumbbell"></i></div>
+                    <div class="task-title">Danh Sách HLV</div>
+                    <div class="task-desc">Xem thông tin HLV để giới thiệu khách</div>
+                </a>
             </div>
         </div>
     </div>
     
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
-    <script>
-        function confirmLogout(event) {
-            event.preventDefault();
-            if (confirm('Bạn có chắc muốn đăng xuất không?')) {
-                window.location.href = '../public/logout.php';
-            }
-        }
-    </script>
 </body>
 </html>

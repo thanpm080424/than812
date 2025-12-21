@@ -1,4 +1,9 @@
 <?php
+/**
+ * Admin Dashboard - WITH STANDARDIZED SIDEBAR
+ * MonkeyGym Management System
+ */
+
 require_once '../config/config.php';
 require_once '../includes/Database.php';
 require_once '../includes/helpers.php';
@@ -12,433 +17,308 @@ if (!isLoggedIn() || !hasRole(['quan_tri', 'nhan_vien'])) {
 $db = new Database();
 $user = getUserInfo();
 
-// Xử lý thêm gói tập
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
-    if ($_POST['action'] === 'add') {
-        try {
-            $data = [
-                'ten_goi' => sanitize($_POST['ten_goi']),
-                'thoi_han' => (int)$_POST['thoi_han'],
-                'gia' => (float)$_POST['gia'],
-                'so_buoi_pt' => (int)$_POST['so_buoi_pt'],
-                'mo_ta' => sanitize($_POST['mo_ta']),
-                'trang_thai' => 1
-            ];
-            
-            $db->insert('goi_tap', $data);
-            setFlash('success', 'Thêm gói tập thành công!');
-            redirect('admin/goi-tap.php');
-        } catch (Exception $e) {
-            setFlash('danger', 'Lỗi: ' . $e->getMessage());
-        }
-    }
+// Get statistics
+$stats = [
+    'total_revenue' => 0,
+    'total_members' => 0,
+    'new_members_month' => 0,
+    'active_packages' => 0,
+    'expiring_soon' => 0
+];
+
+try {
+    // Total revenue
+    $result = $db->selectOne("SELECT COALESCE(SUM(so_tien), 0) as total FROM thanh_toan WHERE trang_thai = 'thanh_cong'");
+    $stats['total_revenue'] = $result['total'];
     
-    if ($_POST['action'] === 'edit') {
-        try {
-            $data = [
-                'ten_goi' => sanitize($_POST['ten_goi']),
-                'thoi_han' => (int)$_POST['thoi_han'],
-                'gia' => (float)$_POST['gia'],
-                'so_buoi_pt' => (int)$_POST['so_buoi_pt'],
-                'mo_ta' => sanitize($_POST['mo_ta']),
-                'trang_thai' => (int)$_POST['trang_thai']
-            ];
-            
-            $db->update('goi_tap', $data, ['ma_goi' => $_POST['ma_goi']]);
-            setFlash('success', 'Cập nhật gói tập thành công!');
-            redirect('admin/goi-tap.php');
-        } catch (Exception $e) {
-            setFlash('danger', 'Lỗi: ' . $e->getMessage());
-        }
-    }
+    // Total members
+    $result = $db->selectOne("SELECT COUNT(*) as total FROM hoi_vien WHERE deleted_at IS NULL");
+    $stats['total_members'] = $result['total'];
     
-    if ($_POST['action'] === 'delete') {
-        try {
-            $check = $db->select("SELECT COUNT(*) as count FROM dang_ky_goi WHERE ma_goi = ? AND trang_thai IN ('dang_hoat_dong', 'sap_het_han')", [$_POST['ma_goi']]);
-            
-            if ($check[0]['count'] > 0) {
-                setFlash('warning', 'Không thể xóa! Còn ' . $check[0]['count'] . ' hội viên đang sử dụng gói này.');
-            } else {
-                $db->delete('goi_tap', ['ma_goi' => $_POST['ma_goi']]);
-                setFlash('success', 'Xóa gói tập thành công!');
-            }
-            redirect('admin/goi-tap.php');
-        } catch (Exception $e) {
-            setFlash('danger', 'Lỗi: ' . $e->getMessage());
-        }
-    }
+    // New members this month
+    $result = $db->selectOne("
+        SELECT COUNT(*) as total FROM hoi_vien hv 
+        INNER JOIN nguoi_dung nd ON hv.ma_nguoi_dung = nd.ma_nguoi_dung 
+        WHERE MONTH(nd.ngay_tao) = MONTH(CURDATE()) 
+        AND YEAR(nd.ngay_tao) = YEAR(CURDATE())
+        AND hv.deleted_at IS NULL
+    ");
+    $stats['new_members_month'] = $result['total'];
+    
+    // Active packages
+    $result = $db->selectOne("SELECT COUNT(*) as total FROM dang_ky_goi WHERE trang_thai = 'dang_hoat_dong'");
+    $stats['active_packages'] = $result['total'];
+    
+    // Expiring soon (within 7 days)
+    $result = $db->selectOne("
+        SELECT COUNT(*) as total FROM dang_ky_goi 
+        WHERE trang_thai = 'dang_hoat_dong' 
+        AND DATEDIFF(ngay_ket_thuc, CURDATE()) <= 7 
+        AND DATEDIFF(ngay_ket_thuc, CURDATE()) >= 0
+    ");
+    $stats['expiring_soon'] = $result['total'];
+    
+} catch (Exception $e) {
+    error_log("Dashboard stats error: " . $e->getMessage());
 }
 
-// Lấy danh sách gói tập
-$packages = $db->select("
-    SELECT 
-        gt.*,
-        COUNT(DISTINCT dk.ma_dang_ky) as so_hoi_vien
-    FROM goi_tap gt
-    LEFT JOIN dang_ky_goi dk ON gt.ma_goi = dk.ma_goi AND dk.trang_thai != 'huy'
-    GROUP BY gt.ma_goi
-    ORDER BY gt.gia ASC
+// Get recent members
+$recentMembers = $db->select("
+    SELECT hv.ma_hoi_vien, nd.ho_ten, nd.email, nd.ngay_tao
+    FROM hoi_vien hv
+    INNER JOIN nguoi_dung nd ON hv.ma_nguoi_dung = nd.ma_nguoi_dung
+    WHERE hv.deleted_at IS NULL
+    ORDER BY nd.ngay_tao DESC
+    LIMIT 5
 ");
 
-$flash = getFlash();
+// Get expiring packages
+$expiringPackages = $db->select("
+    SELECT 
+        dk.ma_dang_ky,
+        dk.ngay_ket_thuc,
+        nd.ho_ten,
+        gt.ten_goi
+    FROM dang_ky_goi dk
+    INNER JOIN hoi_vien hv ON dk.ma_hoi_vien = hv.ma_hoi_vien
+    INNER JOIN nguoi_dung nd ON hv.ma_nguoi_dung = nd.ma_nguoi_dung
+    INNER JOIN goi_tap gt ON dk.ma_goi = gt.ma_goi
+    WHERE dk.trang_thai = 'dang_hoat_dong'
+    AND DATEDIFF(dk.ngay_ket_thuc, CURDATE()) <= 7
+    AND DATEDIFF(dk.ngay_ket_thuc, CURDATE()) >= 0
+    ORDER BY dk.ngay_ket_thuc ASC
+    LIMIT 5
+");
 ?>
 <!DOCTYPE html>
 <html lang="vi">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Quản lý Gói tập - Monkey Gym</title>
+    <title>Tổng quan - Monkey Gym</title>
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <style>
-        body { background: #f5f5f5; }
-        .sidebar {
-            background: #2d3748;
-            min-height: 100vh;
-            color: white;
-            position: fixed;
-            width: 250px;
-        }
-        .sidebar .nav-link {
-            color: rgba(255,255,255,0.8);
-            padding: 12px 20px;
-            border-radius: 8px;
-            margin: 5px 0;
-        }
-        .sidebar .nav-link:hover,
-        .sidebar .nav-link.active {
-            background: #ffc107;
-            color: #2d3748;
-        }
-        .main-content {
-            margin-left: 250px;
-            padding: 30px;
-        }
-        .package-card {
-            background: white;
-            border-radius: 15px;
-            padding: 30px;
-            box-shadow: 0 5px 15px rgba(0,0,0,0.1);
-            transition: all 0.3s;
+        body { background: #f5f7fa; }
+        .stat-card { 
+            background: white; 
+            border-radius: 12px; 
+            padding: 25px; 
+            box-shadow: 0 4px 12px rgba(0,0,0,0.05); 
+            transition: transform 0.3s;
             height: 100%;
-            position: relative;
         }
-        .package-card:hover {
-            transform: translateY(-5px);
-            box-shadow: 0 10px 25px rgba(0,0,0,0.2);
+        .stat-card:hover { transform: translateY(-5px); }
+        .stat-icon { 
+            width: 60px; 
+            height: 60px; 
+            border-radius: 12px; 
+            display: flex; 
+            align-items: center; 
+            justify-content: center; 
+            font-size: 24px;
         }
-        .package-popular {
-            border: 3px solid #ffc107;
-        }
-        .popular-badge {
-            position: absolute;
-            top: -15px;
-            right: 20px;
-            background: #ffc107;
-            color: #2d3748;
-            padding: 5px 20px;
-            border-radius: 20px;
-            font-weight: bold;
-            font-size: 12px;
-        }
-        .price {
-            font-size: 2.5rem;
-            font-weight: bold;
-            color: #ffc107;
-        }
-        .badge-inactive {
-            position: absolute;
-            top: 10px;
-            left: 10px;
-            background: #dc3545;
-            color: white;
-            padding: 5px 15px;
-            border-radius: 20px;
-            font-size: 11px;
+        .chart-card {
+            background: white;
+            border-radius: 12px;
+            padding: 25px;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.05);
+            margin-bottom: 20px;
         }
     </style>
 </head>
 <body>
-    <!-- Sidebar -->
-    <div class="sidebar">
-        <div class="p-4 text-center border-bottom">
-            <h4>🐒 MONKEY GYM</h4>
-            <small>Admin Panel</small>
-        </div>
+    <?php include __DIR__ . '/../includes/admin-sidebar.php'; ?>
+    
+    <div class="main-content">
+        <h2 class="mb-4 fw-bold">
+            <i class="fas fa-chart-line me-2 text-primary"></i> Tổng quan hệ thống
+        </h2>
         
-        <div class="p-3">
-            <div class="mb-3 text-center">
-                <img src="https://ui-avatars.com/api/?name=<?php echo urlencode($user['ho_ten']); ?>&background=ffc107&color=2d3748&size=80" 
-                     class="rounded-circle mb-2" alt="Avatar">
-                <div><strong><?php echo htmlspecialchars($user['ho_ten']); ?></strong></div>
-                <small class="text-muted">Quản Trị Viên</small>
+        <!-- Statistics Cards -->
+        <div class="row g-4 mb-4">
+            <div class="col-md-3">
+                <div class="stat-card">
+                    <div class="d-flex justify-content-between align-items-start">
+                        <div>
+                            <p class="text-muted mb-1 small">Tổng doanh thu</p>
+                            <h3 class="fw-bold mb-0 text-success">
+                                <?= formatCurrency($stats['total_revenue']) ?>
+                            </h3>
+                        </div>
+                        <div class="stat-icon bg-success-subtle text-success">
+                            <i class="fas fa-dollar-sign"></i>
+                        </div>
+                    </div>
+                </div>
             </div>
             
-            <nav class="nav flex-column">
-                <a class="nav-link" href="bang-dieu-khien.php">
-                    <i class="fas fa-home me-2"></i> Dashboard
-                </a>
-                <a class="nav-link" href="hoi-vien.php">
-                    <i class="fas fa-users me-2"></i> Hội viên
-                </a>
-                <a class="nav-link active" href="goi-tap.php">
-                    <i class="fas fa-box me-2"></i> Gói tập
-                </a>
-                <a class="nav-link" href="huan-luyen-vien.php">
-                    <i class="fas fa-dumbbell me-2"></i> HLV
-                </a>
-                <a class="nav-link" href="nhan-vien.php">
-                    <i class="fas fa-user-tie me-2"></i> Nhân viên
-                </a>
-                <a class="nav-link" href="bao-cao.php">
-                    <i class="fas fa-chart-bar me-2"></i> Báo cáo
-                </a>
-                <hr>
-                <a class="nav-link" href="../public/logout.php">
-                    <i class="fas fa-sign-out-alt me-2"></i> Đăng xuất
-                </a>
-            </nav>
+            <div class="col-md-3">
+                <div class="stat-card">
+                    <div class="d-flex justify-content-between align-items-start">
+                        <div>
+                            <p class="text-muted mb-1 small">Tổng hội viên</p>
+                            <h3 class="fw-bold mb-0 text-primary">
+                                <?= number_format($stats['total_members']) ?>
+                            </h3>
+                        </div>
+                        <div class="stat-icon bg-primary-subtle text-primary">
+                            <i class="fas fa-users"></i>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            
+            <div class="col-md-3">
+                <div class="stat-card">
+                    <div class="d-flex justify-content-between align-items-start">
+                        <div>
+                            <p class="text-muted mb-1 small">HV mới tháng này</p>
+                            <h3 class="fw-bold mb-0 text-info">
+                                <?= number_format($stats['new_members_month']) ?>
+                            </h3>
+                        </div>
+                        <div class="stat-icon bg-info-subtle text-info">
+                            <i class="fas fa-user-plus"></i>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            
+            <div class="col-md-3">
+                <div class="stat-card">
+                    <div class="d-flex justify-content-between align-items-start">
+                        <div>
+                            <p class="text-muted mb-1 small">Gói đang hoạt động</p>
+                            <h3 class="fw-bold mb-0 text-warning">
+                                <?= number_format($stats['active_packages']) ?>
+                            </h3>
+                        </div>
+                        <div class="stat-icon bg-warning-subtle text-warning">
+                            <i class="fas fa-box"></i>
+                        </div>
+                    </div>
+                </div>
+            </div>
         </div>
-    </div>
-    
-    <!-- Main Content -->
-    <div class="main-content">
-        <?php if ($flash): ?>
-        <div class="alert alert-<?php echo $flash['type']; ?> alert-dismissible fade show">
-            <?php echo $flash['message']; ?>
-            <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+        
+        <!-- Alert for expiring packages -->
+        <?php if ($stats['expiring_soon'] > 0): ?>
+        <div class="alert alert-warning">
+            <i class="fas fa-exclamation-triangle me-2"></i>
+            <strong>Cảnh báo:</strong> Có <?= $stats['expiring_soon'] ?> gói tập sắp hết hạn trong 7 ngày tới!
+            <a href="hoi-vien.php?status=sap_het_han" class="alert-link">Xem chi tiết →</a>
         </div>
         <?php endif; ?>
         
-        <div class="d-flex justify-content-between align-items-center mb-4">
-            <h2><i class="fas fa-box me-2"></i> Gói Tập</h2>
-            <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#addPackageModal">
-                <i class="fas fa-plus me-2"></i> Thêm gói mới
-            </button>
+        <div class="row">
+            <!-- Recent Members -->
+            <div class="col-md-6">
+                <div class="chart-card">
+                    <h5 class="mb-3 fw-bold">
+                        <i class="fas fa-user-friends me-2 text-primary"></i> Hội viên mới nhất
+                    </h5>
+                    <div class="list-group list-group-flush">
+                        <?php if (empty($recentMembers)): ?>
+                        <p class="text-muted">Chưa có hội viên nào</p>
+                        <?php else: ?>
+                        <?php foreach ($recentMembers as $member): ?>
+                        <div class="list-group-item px-0 border-0">
+                            <div class="d-flex align-items-center">
+                                <img src="https://ui-avatars.com/api/?name=<?= urlencode($member['ho_ten']) ?>&size=40" 
+                                     class="rounded-circle me-3">
+                                <div class="flex-grow-1">
+                                    <div class="fw-bold"><?= htmlspecialchars($member['ho_ten']) ?></div>
+                                    <small class="text-muted"><?= htmlspecialchars($member['email']) ?></small>
+                                </div>
+                                <div class="text-end">
+                                    <small class="text-muted"><?= formatDate($member['ngay_tao']) ?></small>
+                                </div>
+                            </div>
+                        </div>
+                        <?php endforeach; ?>
+                        <?php endif; ?>
+                    </div>
+                    <div class="mt-3">
+                        <a href="hoi-vien.php" class="btn btn-outline-primary btn-sm">
+                            Xem tất cả <i class="fas fa-arrow-right ms-1"></i>
+                        </a>
+                    </div>
+                </div>
+            </div>
+            
+            <!-- Expiring Packages -->
+            <div class="col-md-6">
+                <div class="chart-card">
+                    <h5 class="mb-3 fw-bold">
+                        <i class="fas fa-clock me-2 text-warning"></i> Gói tập sắp hết hạn
+                    </h5>
+                    <div class="list-group list-group-flush">
+                        <?php if (empty($expiringPackages)): ?>
+                        <p class="text-muted">Không có gói nào sắp hết hạn</p>
+                        <?php else: ?>
+                        <?php foreach ($expiringPackages as $pkg): ?>
+                        <div class="list-group-item px-0 border-0">
+                            <div class="d-flex justify-content-between align-items-start">
+                                <div>
+                                    <div class="fw-bold"><?= htmlspecialchars($pkg['ho_ten']) ?></div>
+                                    <small class="text-muted"><?= htmlspecialchars($pkg['ten_goi']) ?></small>
+                                </div>
+                                <div class="text-end">
+                                    <?php 
+                                    $days = daysDifference($pkg['ngay_ket_thuc']);
+                                    ?>
+                                    <span class="badge bg-warning">
+                                        <?= $days ?> ngày
+                                    </span>
+                                    <div>
+                                        <small class="text-muted"><?= formatDate($pkg['ngay_ket_thuc']) ?></small>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                        <?php endforeach; ?>
+                        <?php endif; ?>
+                    </div>
+                    <div class="mt-3">
+                        <a href="hoi-vien.php?status=sap_het_han" class="btn btn-outline-warning btn-sm">
+                            Xem tất cả <i class="fas fa-arrow-right ms-1"></i>
+                        </a>
+                    </div>
+                </div>
+            </div>
         </div>
         
-        <!-- Packages Grid -->
-        <div class="row">
-            <?php if (empty($packages)): ?>
-            <div class="col-12">
-                <div class="alert alert-info text-center">
-                    <i class="fas fa-inbox fa-3x mb-3"></i>
-                    <p>Chưa có gói tập nào. Hãy thêm gói đầu tiên!</p>
+        <!-- Quick Actions -->
+        <div class="chart-card">
+            <h5 class="mb-3 fw-bold">
+                <i class="fas fa-bolt me-2 text-primary"></i> Thao tác nhanh
+            </h5>
+            <div class="row g-3">
+                <div class="col-md-3">
+                    <a href="them-hoi-vien.php" class="btn btn-primary w-100">
+                        <i class="fas fa-user-plus me-2"></i> Thêm hội viên
+                    </a>
                 </div>
-            </div>
-            <?php else: ?>
-            <?php foreach ($packages as $index => $pkg): ?>
-            <div class="col-md-4 mb-4">
-                <div class="package-card <?php echo $index == 1 ? 'package-popular' : ''; ?>">
-                    <?php if (!$pkg['trang_thai']): ?>
-                    <div class="badge-inactive">NGỪNG BÁN</div>
-                    <?php endif; ?>
-                    
-                    <?php if ($index == 1 && $pkg['trang_thai']): ?>
-                    <div class="popular-badge">
-                        <i class="fas fa-star me-1"></i> PHỔ BIẾN
-                    </div>
-                    <?php endif; ?>
-                    
-                    <div class="text-center mb-4">
-                        <h3><?php echo htmlspecialchars($pkg['ten_goi']); ?></h3>
-                        <div class="price">
-                            <?php echo formatCurrency($pkg['gia']); ?>
-                        </div>
-                        <p class="text-muted">
-                            <i class="fas fa-clock me-1"></i>
-                            <?php echo $pkg['thoi_han']; ?> tháng
-                        </p>
-                    </div>
-                    
-                    <div class="mb-4">
-                        <p class="text-muted"><?php echo htmlspecialchars($pkg['mo_ta']); ?></p>
-                    </div>
-                    
-                    <div class="mb-4">
-                        <p class="mb-2"><strong>Quyền lợi:</strong></p>
-                        <p class="mb-1">
-                            <i class="fas fa-check-circle text-success me-2"></i>
-                            Sử dụng đầy đủ thiết bị tập luyện
-                        </p>
-                        <p class="mb-1">
-                            <i class="fas fa-check-circle text-success me-2"></i>
-                            Tham gia lớp tập nhóm miễn phí
-                        </p>
-                        <?php if ($pkg['so_buoi_pt'] > 0): ?>
-                        <p class="mb-1">
-                            <i class="fas fa-check-circle text-success me-2"></i>
-                            <?php echo $pkg['so_buoi_pt']; ?> buổi PT miễn phí
-                        </p>
-                        <?php endif; ?>
-                        <p class="mb-1">
-                            <i class="fas fa-check-circle text-success me-2"></i>
-                            Tủ đồ cá nhân
-                        </p>
-                        <?php if ($pkg['thoi_han'] >= 6): ?>
-                        <p class="mb-1">
-                            <i class="fas fa-check-circle text-success me-2"></i>
-                            Tặng áo tập thể thao
-                        </p>
-                        <?php endif; ?>
-                    </div>
-                    
-                    <div class="border-top pt-3 mt-auto">
-                        <div class="d-flex justify-content-between align-items-center mb-3">
-                            <small class="text-muted">Đã đăng ký:</small>
-                            <strong class="text-primary"><?php echo $pkg['so_hoi_vien']; ?> người</strong>
-                        </div>
-                        
-                        <div class="d-grid gap-2">
-                            <button class="btn btn-warning btn-sm" onclick='editPackage(<?php echo json_encode($pkg, JSON_HEX_APOS | JSON_HEX_QUOT); ?>)'>
-                                <i class="fas fa-edit me-2"></i> Chỉnh sửa
-                            </button>
-                            <button class="btn btn-danger btn-sm" onclick="deletePackage(<?php echo $pkg['ma_goi']; ?>, '<?php echo htmlspecialchars($pkg['ten_goi'], ENT_QUOTES); ?>')">
-                                <i class="fas fa-trash me-2"></i> Xóa
-                            </button>
-                        </div>
-                    </div>
+                <div class="col-md-3">
+                    <a href="diem-danh.php" class="btn btn-success w-100">
+                        <i class="fas fa-qrcode me-2"></i> Điểm danh
+                    </a>
                 </div>
-            </div>
-            <?php endforeach; ?>
-            <?php endif; ?>
-        </div>
-    </div>
-    
-    <!-- Modal Thêm Gói Tập -->
-    <div class="modal fade" id="addPackageModal" tabindex="-1">
-        <div class="modal-dialog">
-            <div class="modal-content">
-                <div class="modal-header">
-                    <h5 class="modal-title"><i class="fas fa-plus me-2"></i> Thêm Gói Tập Mới</h5>
-                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                <div class="col-md-3">
+                    <a href="thanh-toan.php" class="btn btn-warning w-100">
+                        <i class="fas fa-money-bill me-2"></i> Thanh toán
+                    </a>
                 </div>
-                <form method="POST" action="">
-                    <input type="hidden" name="action" value="add">
-                    <div class="modal-body">
-                        <div class="mb-3">
-                            <label class="form-label">Tên gói tập <span class="text-danger">*</span></label>
-                            <input type="text" class="form-control" name="ten_goi" required 
-                                   placeholder="VD: Gói 6 tháng">
-                        </div>
-                        
-                        <div class="row">
-                            <div class="col-md-6 mb-3">
-                                <label class="form-label">Thời hạn (tháng) <span class="text-danger">*</span></label>
-                                <input type="number" class="form-control" name="thoi_han" required min="1" value="1">
-                            </div>
-                            <div class="col-md-6 mb-3">
-                                <label class="form-label">Giá (VNĐ) <span class="text-danger">*</span></label>
-                                <input type="number" class="form-control" name="gia" required min="0" step="1000" value="500000">
-                            </div>
-                        </div>
-                        
-                        <div class="mb-3">
-                            <label class="form-label">Số buổi PT miễn phí</label>
-                            <input type="number" class="form-control" name="so_buoi_pt" min="0" value="0">
-                        </div>
-                        
-                        <div class="mb-3">
-                            <label class="form-label">Mô tả</label>
-                            <textarea class="form-control" name="mo_ta" rows="3" 
-                                      placeholder="Mô tả chi tiết về gói tập..."></textarea>
-                        </div>
-                    </div>
-                    <div class="modal-footer">
-                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Hủy</button>
-                        <button type="submit" class="btn btn-primary">
-                            <i class="fas fa-save me-2"></i> Lưu
-                        </button>
-                    </div>
-                </form>
+                <div class="col-md-3">
+                    <a href="bao-cao.php" class="btn btn-info w-100">
+                        <i class="fas fa-chart-bar me-2"></i> Báo cáo
+                    </a>
+                </div>
             </div>
         </div>
     </div>
-    
-    <!-- Modal Sửa Gói Tập -->
-    <div class="modal fade" id="editPackageModal" tabindex="-1">
-        <div class="modal-dialog">
-            <div class="modal-content">
-                <div class="modal-header">
-                    <h5 class="modal-title"><i class="fas fa-edit me-2"></i> Chỉnh Sửa Gói Tập</h5>
-                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
-                </div>
-                <form method="POST" action="">
-                    <input type="hidden" name="action" value="edit">
-                    <input type="hidden" name="ma_goi" id="edit_ma_goi">
-                    <div class="modal-body">
-                        <div class="mb-3">
-                            <label class="form-label">Tên gói tập <span class="text-danger">*</span></label>
-                            <input type="text" class="form-control" name="ten_goi" id="edit_ten_goi" required>
-                        </div>
-                        
-                        <div class="row">
-                            <div class="col-md-6 mb-3">
-                                <label class="form-label">Thời hạn (tháng) <span class="text-danger">*</span></label>
-                                <input type="number" class="form-control" name="thoi_han" id="edit_thoi_han" required min="1">
-                            </div>
-                            <div class="col-md-6 mb-3">
-                                <label class="form-label">Giá (VNĐ) <span class="text-danger">*</span></label>
-                                <input type="number" class="form-control" name="gia" id="edit_gia" required min="0" step="1000">
-                            </div>
-                        </div>
-                        
-                        <div class="mb-3">
-                            <label class="form-label">Số buổi PT miễn phí</label>
-                            <input type="number" class="form-control" name="so_buoi_pt" id="edit_so_buoi_pt" min="0">
-                        </div>
-                        
-                        <div class="mb-3">
-                            <label class="form-label">Mô tả</label>
-                            <textarea class="form-control" name="mo_ta" id="edit_mo_ta" rows="3"></textarea>
-                        </div>
-                        
-                        <div class="mb-3">
-                            <label class="form-label">Trạng thái</label>
-                            <select class="form-select" name="trang_thai" id="edit_trang_thai">
-                                <option value="1">Đang bán</option>
-                                <option value="0">Ngừng bán</option>
-                            </select>
-                        </div>
-                    </div>
-                    <div class="modal-footer">
-                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Hủy</button>
-                        <button type="submit" class="btn btn-primary">
-                            <i class="fas fa-save me-2"></i> Cập nhật
-                        </button>
-                    </div>
-                </form>
-            </div>
-        </div>
-    </div>
-    
-    <!-- Form ẩn để xóa -->
-    <form id="deleteForm" method="POST" action="" style="display: none;">
-        <input type="hidden" name="action" value="delete">
-        <input type="hidden" name="ma_goi" id="delete_ma_goi">
-    </form>
     
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
-    <script>
-    function editPackage(pkg) {
-        document.getElementById('edit_ma_goi').value = pkg.ma_goi;
-        document.getElementById('edit_ten_goi').value = pkg.ten_goi;
-        document.getElementById('edit_thoi_han').value = pkg.thoi_han;
-        document.getElementById('edit_gia').value = pkg.gia;
-        document.getElementById('edit_so_buoi_pt').value = pkg.so_buoi_pt || 0;
-        document.getElementById('edit_mo_ta').value = pkg.mo_ta || '';
-        document.getElementById('edit_trang_thai').value = pkg.trang_thai;
-        
-        var modal = new bootstrap.Modal(document.getElementById('editPackageModal'));
-        modal.show();
-    }
-    
-    function deletePackage(maGoi, tenGoi) {
-        if (confirm('Bạn có chắc chắn muốn xóa gói "' + tenGoi + '"?\n\nLưu ý: Chỉ có thể xóa nếu không có hội viên nào đang sử dụng.')) {
-            document.getElementById('delete_ma_goi').value = maGoi;
-            document.getElementById('deleteForm').submit();
-        }
-    }
-    </script>
 </body>
 </html>
